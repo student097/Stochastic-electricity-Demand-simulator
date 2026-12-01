@@ -1,0 +1,8 @@
+{
+  "name": "STOCHASTIC ELECTRICITY DEMAND SIMULATOR",
+  "description": "Advanced Stochastic Modelling, Electricity Demand Forecasting and Risk Analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
