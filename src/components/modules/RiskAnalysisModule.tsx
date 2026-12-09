@@ -122,11 +122,11 @@ export const RiskAnalysisModule: React.FC<RiskAnalysisModuleProps> = ({
 
   const inputValidationErrors = useMemo(() => {
     const errs: string[] = [];
-    if (!Number.isFinite(capacityInput) || capacityInput <= 0) {
-      errs.push('Available electricity capacity (C) must be strictly positive.');
+    if (!Number.isFinite(capacityInput) || capacityInput <= 0 || capacityInput > 1e12) {
+      errs.push('Available electricity capacity (C) must be strictly positive and up to 1e12.');
     }
-    if (!Number.isFinite(warningInput) || warningInput <= 0) {
-      errs.push('Demand warning threshold must be strictly positive.');
+    if (!Number.isFinite(warningInput) || warningInput <= 0 || warningInput > 1e12) {
+      errs.push('Demand warning threshold must be strictly positive and up to 1e12.');
     }
     if (!Number.isFinite(horizonInput) || horizonInput < 1 || horizonInput > 720) {
       errs.push('Forecast horizon must be between 1 and 720 hours.');
@@ -134,8 +134,8 @@ export const RiskAnalysisModule: React.FC<RiskAnalysisModuleProps> = ({
     if (!Number.isFinite(pathsInput) || pathsInput < 10 || pathsInput > 25000) {
       errs.push('Monte Carlo path count must be between 10 and 25,000.');
     }
-    if (!Number.isFinite(initialDemandInput) || initialDemandInput < 0) {
-      errs.push('Initial electricity demand D(0) cannot be negative.');
+    if (!Number.isFinite(initialDemandInput) || initialDemandInput < 0 || initialDemandInput > 1e12) {
+      errs.push('Initial electricity demand D(0) must be between 0 and 1e12.');
     }
     return errs;
   }, [capacityInput, warningInput, horizonInput, pathsInput, initialDemandInput]);
@@ -299,7 +299,7 @@ export const RiskAnalysisModule: React.FC<RiskAnalysisModuleProps> = ({
             <button
               type="button"
               onClick={() => onSyncRiskConfigToSimulator(effectiveParams)}
-              disabled={isSimulating}
+              disabled={isSimulating || inputValidationErrors.length > 0}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0"
             >
               <Sliders className="w-3.5 h-3.5" />

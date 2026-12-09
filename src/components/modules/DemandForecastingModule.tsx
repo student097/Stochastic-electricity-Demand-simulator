@@ -125,8 +125,12 @@ export const DemandForecastingModule: React.FC<DemandForecastingModuleProps> = (
       setForecastError(check.errors[0]);
       return;
     }
-    setForecastError(null);
-    setForecast(runStochasticForecast(nextCfg, activeDataset, calibration));
+    try {
+      setForecastError(null);
+      setForecast(runStochasticForecast(nextCfg, activeDataset, calibration));
+    } catch (err) {
+      setForecastError(err instanceof Error ? err.message : 'Forecast computation failed.');
+    }
   };
 
   const handleHorizonPreset = (preset: ForecastHorizonPreset) => {

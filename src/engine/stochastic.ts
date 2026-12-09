@@ -54,23 +54,23 @@ export interface ParameterValidationResult {
 export function validateParameters(params: ModelParameters): ParameterValidationResult {
   const errors: string[] = [];
 
-  if (!Number.isFinite(params.averageDemand) || params.averageDemand <= 0) {
-    errors.push('Average electricity demand (L) must be a positive finite number.');
+  if (!Number.isFinite(params.averageDemand) || params.averageDemand <= 0 || params.averageDemand > 1e12) {
+    errors.push('Average electricity demand (L) must be a positive finite number up to 1e12.');
   }
-  if (!Number.isFinite(params.initialDeviation)) {
-    errors.push('Initial demand deviation X(0) must be finite.');
+  if (!Number.isFinite(params.initialDeviation) || Math.abs(params.initialDeviation) > 1e12) {
+    errors.push('Initial demand deviation X(0) must be a finite number within ±1e12.');
   }
-  if (!Number.isFinite(params.sigma) || params.sigma < 0) {
-    errors.push('Volatility (sigma) must be non-negative.');
+  if (!Number.isFinite(params.sigma) || params.sigma < 0 || params.sigma > 1e12) {
+    errors.push('Volatility (sigma) must be non-negative and up to 1e12.');
   }
-  if (!Number.isFinite(params.theta) || params.theta < 0) {
-    errors.push('Mean-reversion speed (theta) must be non-negative.');
+  if (!Number.isFinite(params.theta) || params.theta < 0 || params.theta > 1e4) {
+    errors.push('Mean-reversion speed (theta) must be between 0 and 10,000 h^-1.');
   }
-  if (!Number.isFinite(params.mu)) {
-    errors.push('Long-run mean (mu) must be finite.');
+  if (!Number.isFinite(params.mu) || Math.abs(params.mu) > 1e12) {
+    errors.push('Long-run mean (mu) must be a finite number within ±1e12.');
   }
-  if (!Number.isFinite(params.seasonalAmplitude) || params.seasonalAmplitude < 0) {
-    errors.push('Seasonal amplitude (A) must be non-negative.');
+  if (!Number.isFinite(params.seasonalAmplitude) || params.seasonalAmplitude < 0 || params.seasonalAmplitude > 1e12) {
+    errors.push('Seasonal amplitude (A) must be non-negative and up to 1e12.');
   }
   if (!Number.isFinite(params.seasonalPhase)) {
     errors.push('Seasonal phase (phi) must be finite.');
@@ -84,11 +84,32 @@ export function validateParameters(params: ModelParameters): ParameterValidation
   if (!Number.isInteger(params.numPaths) || params.numPaths < 10 || params.numPaths > 25000) {
     errors.push('Number of Monte Carlo paths must be an integer between 10 and 25,000.');
   }
-  if (!Number.isFinite(params.capacityThreshold) || params.capacityThreshold <= 0) {
-    errors.push('Capacity threshold (C) must be positive.');
+  if (!Number.isFinite(params.seed)) {
+    errors.push('Random seed must be a finite integer.');
+  }
+  if (!Number.isFinite(params.startHourOfDay) || params.startHourOfDay < 0 || params.startHourOfDay > 23) {
+    errors.push('Start clock hour must be between 0 and 23.');
+  }
+  if (!Number.isFinite(params.capacityThreshold) || params.capacityThreshold <= 0 || params.capacityThreshold > 1e12) {
+    errors.push('Capacity threshold (C) must be positive and up to 1e12.');
+  }
+  if (params.additionalHarmonics && params.additionalHarmonics.length > 0) {
+    for (const h of params.additionalHarmonics) {
+      if (h.enabled) {
+        if (!Number.isFinite(h.periodHours) || h.periodHours <= 0) {
+          errors.push(`Harmonic "${h.label}" must have a positive finite period.`);
+        }
+        if (!Number.isFinite(h.amplitude) || h.amplitude < 0 || h.amplitude > 1e12) {
+          errors.push(`Harmonic "${h.label}" amplitude must be non-negative and finite.`);
+        }
+        if (!Number.isFinite(h.phaseRadians)) {
+          errors.push(`Harmonic "${h.label}" phase must be finite.`);
+        }
+      }
+    }
   }
   const steps = Math.round(params.horizonHours / params.timeStepHours);
-  if (steps < 2 || steps > 2000) {
+  if (!Number.isFinite(steps) || steps < 2 || steps > 2000) {
     errors.push('Total time steps (Horizon / dt) must be between 2 and 2,000 for stable computation.');
   }
 
@@ -144,10 +165,10 @@ export function computeExactOUCoefficients(
   }
   const decay = Math.exp(-x);
   const expMinus2x = Math.exp(-2 * x);
-  const condVar = (sigma * sigma * (1 - expMinus2x)) / (2 * theta);
+  const varianceFactor = (1 - expMinus2x) / (2 * theta);
   return {
     decay,
-    condStd: Math.sqrt(Math.max(0, condVar)),
+    condStd: sigma * Math.sqrt(Math.max(0, varianceFactor)),
   };
 }
 
@@ -214,8 +235,9 @@ export function runMonteCarloSimulation(params: ModelParameters): SimulationResu
   let totalSimulatedPoints = 0;
   let maxSimulatedDemand = -Infinity;
   let minSimulatedDemand = Infinity;
-  let runningMeanSum = 0;
-  let runningM2Sum = 0;
+  let pooledCount = 0;
+  let pooledMean = 0;
+  let pooledM2 = 0;
 
   // Step 0 initialization
   const m0 = evaluateSeasonalDemand(0, params);
@@ -273,24 +295,35 @@ export function runMonteCarloSimulation(params: ModelParameters): SimulationResu
         exceedCount++;
         exceedAmountSum += val - params.capacityThreshold;
       }
-      runningMeanSum += val;
     }
     const allEqual = sortedBuffer[numPaths - 1] === sortedBuffer[0];
     let stepMean: number;
     let stepStd: number;
+    let stepSS = 0;
 
     if (allEqual) {
       stepMean = sortedBuffer[0];
       stepStd = 0;
     } else {
       stepMean = sum / numPaths;
-      let ss = 0;
       for (let p = 0; p < numPaths; p++) {
         const d = stepBuffer[p] - stepMean;
-        ss += d * d;
+        stepSS += d * d;
       }
-      runningM2Sum += ss;
-      stepStd = Math.sqrt(ss / Math.max(1, numPaths - 1));
+      stepStd = Math.sqrt(stepSS / Math.max(1, numPaths - 1));
+    }
+
+    // Numerically stable Chan's parallel variance merge including between-time-step variation
+    if (pooledCount === 0) {
+      pooledCount = numPaths;
+      pooledMean = stepMean;
+      pooledM2 = stepSS;
+    } else {
+      const delta = stepMean - pooledMean;
+      const nextCount = pooledCount + numPaths;
+      pooledMean += delta * (numPaths / nextCount);
+      pooledM2 += stepSS + delta * delta * ((pooledCount * numPaths) / nextCount);
+      pooledCount = nextCount;
     }
 
     const samplePaths: number[] = [];
@@ -391,8 +424,11 @@ export function runMonteCarloSimulation(params: ModelParameters): SimulationResu
   }
   const stepwiseExceedanceProbability = stepwiseProbSum / timeSteps.length;
 
-  const overallMean = runningMeanSum / Math.max(1, totalSimulatedPoints);
-  const overallStdDev = Math.sqrt(runningM2Sum / Math.max(1, totalSimulatedPoints - 1));
+  const overallMean = pooledCount > 0 ? pooledMean : 0;
+  const overallStdDev =
+    totalSimulatedPoints < 2 || maxSimulatedDemand === minSimulatedDemand
+      ? 0
+      : Math.sqrt(Math.max(0, pooledM2) / (totalSimulatedPoints - 1));
 
   const terminalHistogram = buildHistogram(terminalValues, 24);
   const peakHistogram = buildHistogram(pathMaxValues, 24);

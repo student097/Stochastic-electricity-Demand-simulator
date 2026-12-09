@@ -223,42 +223,66 @@ export function validateForecastConfig(config: ForecastConfig): { valid: boolean
   if (!Number.isInteger(config.numPaths) || config.numPaths < 10 || config.numPaths > 25000) {
     errors.push('Number of Monte Carlo forecast paths must be an integer between 10 and 25,000.');
   }
-  if (!Number.isFinite(config.initialDemand) || config.initialDemand < 0) {
-    errors.push('Initial electricity demand D(0) must be a finite non-negative number.');
+  if (!Number.isFinite(config.initialDemand) || config.initialDemand < 0 || config.initialDemand > 1e12) {
+    errors.push('Initial electricity demand D(0) must be a finite non-negative number up to 1e12.');
   }
-  if (!Number.isFinite(config.averageDemand) || config.averageDemand <= 0) {
-    errors.push('Baseline demand level (L) must be positive.');
+  if (!Number.isFinite(config.averageDemand) || config.averageDemand <= 0 || config.averageDemand > 1e12) {
+    errors.push('Baseline demand level (L) must be positive and up to 1e12.');
   }
-  if (!Number.isFinite(config.sigma) || config.sigma < 0) {
-    errors.push('Volatility (sigma) must be non-negative.');
+  if (!Number.isFinite(config.sigma) || config.sigma < 0 || config.sigma > 1e12) {
+    errors.push('Volatility (sigma) must be non-negative and up to 1e12.');
   }
-  if (!Number.isFinite(config.theta) || config.theta < 0) {
-    errors.push('Mean-reversion speed (theta) must be non-negative.');
+  if (!Number.isFinite(config.theta) || config.theta < 0 || config.theta > 1e4) {
+    errors.push('Mean-reversion speed (theta) must be between 0 and 10,000 h^-1.');
   }
-  if (!Number.isFinite(config.mu)) {
-    errors.push('Long-run residual mean (mu) must be finite.');
+  if (!Number.isFinite(config.mu) || Math.abs(config.mu) > 1e12) {
+    errors.push('Long-run residual mean (mu) must be finite within ±1e12.');
   }
-  if (!Number.isFinite(config.seasonalAmplitude) || config.seasonalAmplitude < 0) {
-    errors.push('Seasonal amplitude (A) must be non-negative.');
+  if (!Number.isFinite(config.seasonalAmplitude) || config.seasonalAmplitude < 0 || config.seasonalAmplitude > 1e12) {
+    errors.push('Seasonal amplitude (A) must be non-negative and up to 1e12.');
   }
-  if (!Number.isFinite(config.capacityThreshold) || config.capacityThreshold <= 0) {
-    errors.push('Capacity threshold (C) must be positive.');
+  if (!Number.isFinite(config.seasonalPhase)) {
+    errors.push('Seasonal phase (phi) must be finite.');
+  }
+  if (!Number.isFinite(config.seed)) {
+    errors.push('Random seed must be finite.');
+  }
+  if (!Number.isFinite(config.startHourOfDay) || config.startHourOfDay < 0 || config.startHourOfDay > 23) {
+    errors.push('Start clock hour must be between 0 and 23.');
+  }
+  if (!Number.isFinite(config.capacityThreshold) || config.capacityThreshold <= 0 || config.capacityThreshold > 1e12) {
+    errors.push('Capacity threshold (C) must be positive and up to 1e12.');
+  }
+  if (config.additionalHarmonics && config.additionalHarmonics.length > 0) {
+    for (const h of config.additionalHarmonics) {
+      if (h.enabled) {
+        if (!Number.isFinite(h.periodHours) || h.periodHours <= 0) {
+          errors.push(`Harmonic "${h.label}" must have a positive finite period.`);
+        }
+        if (!Number.isFinite(h.amplitude) || h.amplitude < 0 || h.amplitude > 1e12) {
+          errors.push(`Harmonic "${h.label}" amplitude must be non-negative and finite.`);
+        }
+        if (!Number.isFinite(h.phaseRadians)) {
+          errors.push(`Harmonic "${h.label}" phase must be finite.`);
+        }
+      }
+    }
   }
   const steps = Math.round(config.horizonHours / config.timeStepHours);
-  if (steps < 2 || steps > 2000) {
+  if (!Number.isFinite(steps) || steps < 2 || steps > 2000) {
     errors.push('Forecast step count (Horizon / dt) must be between 2 and 2,000.');
   }
   return { valid: errors.length === 0, errors };
 }
 
-function evaluateAnalyticalOUVariance(theta: number, sigma: number, tHours: number): number {
+function evaluateAnalyticalOUStd(theta: number, sigma: number, tHours: number): number {
   if (tHours <= 0 || sigma <= 0) return 0;
   const x = theta * tHours;
   if (x < 1e-6) {
     const factor = tHours * (1 - x + (2 / 3) * x * x - (1 / 3) * x * x * x);
-    return Math.max(0, sigma * sigma * factor);
+    return sigma * Math.sqrt(Math.max(0, factor));
   }
-  return Math.max(0, (sigma * sigma * (1 - Math.exp(-2 * x))) / (2 * theta));
+  return sigma * Math.sqrt(Math.max(0, (1 - Math.exp(-2 * x)) / (2 * theta)));
 }
 
 export function runStochasticForecast(
@@ -346,7 +370,7 @@ export function runStochasticForecast(
         : Math.exp(-config.theta * tHours);
     const expectedX = config.mu + (initialDeviationX0 - config.mu) * decayT;
     const analyticalRawMean = seasonalBaseline + expectedX;
-    const analyticalOuStd = Math.sqrt(evaluateAnalyticalOUVariance(config.theta, config.sigma, tHours));
+    const analyticalOuStd = evaluateAnalyticalOUStd(config.theta, config.sigma, tHours);
     const analyticalOuMean = Math.max(0, analyticalRawMean);
     const analyticalOuP05 = Math.max(0, analyticalRawMean - Z_90 * analyticalOuStd);
     const analyticalOuP95 = Math.max(0, analyticalRawMean + Z_90 * analyticalOuStd);

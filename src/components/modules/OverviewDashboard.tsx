@@ -19,6 +19,7 @@ import {
   DatasetContainer,
   ModuleId,
   RiskMetrics,
+  SimulationDiagnosticState,
   SimulationResult,
 } from '../../engine/types';
 import {
@@ -35,6 +36,8 @@ interface OverviewDashboardProps {
   risk: RiskMetrics;
   activeDataset: DatasetContainer | null;
   activityLog: ActivityLogEntry[];
+  simError?: string | null;
+  diagnostic?: SimulationDiagnosticState;
   onNavigate: (module: ModuleId) => void;
 }
 
@@ -43,6 +46,8 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
   risk,
   activeDataset,
   activityLog,
+  simError,
+  diagnostic,
   onNavigate,
 }) => {
   const { parameters: p, summary, timeSteps, terminalHistogram } = simulation;
@@ -141,6 +146,15 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
         }
       />
 
+      {simError && (
+        <div
+          role="alert"
+          className="mb-5 bg-rose-950/35 border border-rose-700/60 rounded-lg px-4 py-3 text-xs text-rose-200"
+        >
+          <span className="font-semibold text-rose-300">Simulation Execution Error:</span> {simError}
+        </div>
+      )}
+
       {activeDataset && <SyntheticDemoBanner dataset={activeDataset} />}
 
       {/* 6 Required KPI Cards */}
@@ -149,7 +163,7 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = React.memo(({
           label="Total Simulation Scenarios"
           value={actualPathCount.toLocaleString()}
           unit="paths"
-          detail={`${timeSteps.length - 1} steps · dt = ${p.timeStepHours}h · seed ${p.seed}`}
+          detail={`${timeSteps.length - 1} steps · dt = ${p.timeStepHours}h · seed ${p.seed} · run #${diagnostic?.runCount ?? 1} (${simulation.timestampIso.slice(11, 19)} UTC)`}
           tone="cyan"
         />
         <KpiMetricCard

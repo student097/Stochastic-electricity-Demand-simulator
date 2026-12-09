@@ -244,7 +244,12 @@ export const NumericInput: React.FC<{
 
   const handleBlur = () => {
     setFocused(false);
-    let parsed = integer ? Math.round(Number(draft)) : Number(draft);
+    const trimmed = draft.trim();
+    if (trimmed === '' || trimmed === '-' || trimmed === '.' || trimmed === '-.') {
+      setDraft(String(value));
+      return;
+    }
+    let parsed = integer ? Math.round(Number(trimmed)) : Number(trimmed);
     if (!Number.isFinite(parsed)) {
       parsed = value;
     }

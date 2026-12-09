@@ -877,3 +877,20 @@ export interface ForecastResult {
   };
   limitations: string[];
 }
+
+export interface SimulationDiagnosticState {
+  buildStamp: string;
+  phase: 'idle' | 'clicked' | 'validated' | 'running' | 'completed' | 'failed';
+  buttonClicked: boolean;
+  validationPassed: boolean | null;
+  simulationStarted: boolean;
+  completedOrFailed: 'none' | 'completed' | 'failed';
+  runCount: number;
+  lastUpdatedIso: string;
+  paths: number;
+  seed: number;
+  executionTimeMs: number | null;
+  callbackSource: 'rAF+timer' | 'fallback-timer' | null;
+  errorMessage: string | null;
+}
+

@@ -117,8 +117,9 @@ function simulateRiskPaths(
   let totalSimulatedPoints = 0;
   let maxSimulatedDemand = -Infinity;
   let minSimulatedDemand = Infinity;
-  let runningMeanSum = 0;
-  let runningM2Sum = 0;
+  let pooledCount = 0;
+  let pooledMean = 0;
+  let pooledM2 = 0;
 
   const m0 = evaluateSeasonalDemand(0, params);
   for (let p = 0; p < numPaths; p++) {
@@ -179,24 +180,34 @@ function simulateRiskPaths(
       if (val > warningThreshold) {
         warnCount++;
       }
-      runningMeanSum += val;
     }
 
     const allEqual = sortedBuffer[numPaths - 1] === sortedBuffer[0];
     let stepMean: number;
     let stepStd: number;
+    let stepSS = 0;
     if (allEqual) {
       stepMean = sortedBuffer[0];
       stepStd = 0;
     } else {
       stepMean = sum / numPaths;
-      let ss = 0;
       for (let p = 0; p < numPaths; p++) {
         const d = stepBuffer[p] - stepMean;
-        ss += d * d;
+        stepSS += d * d;
       }
-      runningM2Sum += ss;
-      stepStd = Math.sqrt(ss / Math.max(1, numPaths - 1));
+      stepStd = Math.sqrt(stepSS / Math.max(1, numPaths - 1));
+    }
+
+    if (pooledCount === 0) {
+      pooledCount = numPaths;
+      pooledMean = stepMean;
+      pooledM2 = stepSS;
+    } else {
+      const delta = stepMean - pooledMean;
+      const nextCount = pooledCount + numPaths;
+      pooledMean += delta * (numPaths / nextCount);
+      pooledM2 += stepSS + delta * delta * ((pooledCount * numPaths) / nextCount);
+      pooledCount = nextCount;
     }
 
     const samplePaths: number[] = [];
@@ -289,8 +300,11 @@ function simulateRiskPaths(
     stepwiseProbSum += timeSteps[i].exceedanceProb;
   }
 
-  const overallMean = runningMeanSum / Math.max(1, totalSimulatedPoints);
-  const overallStdDev = Math.sqrt(runningM2Sum / Math.max(1, totalSimulatedPoints - 1));
+  const overallMean = pooledCount > 0 ? pooledMean : 0;
+  const overallStdDev =
+    totalSimulatedPoints < 2 || maxSimulatedDemand === minSimulatedDemand
+      ? 0
+      : Math.sqrt(Math.max(0, pooledM2) / (totalSimulatedPoints - 1));
   const terminalHistogram = buildHistogram(terminalValues, 24);
   const peakHistogram = buildHistogram(pathMaxValues, 24);
   const executionTimeMs = Math.max(1, Math.round(performance.now() - tStart));
@@ -1180,16 +1194,16 @@ export function validateRiskConfig(
   const warnings: string[] = [];
 
   let capacityThreshold = config.capacityThreshold;
-  if (!Number.isFinite(capacityThreshold) || capacityThreshold <= 0) {
+  if (!Number.isFinite(capacityThreshold) || capacityThreshold <= 0 || capacityThreshold > 1e12) {
     warnings.push(
       `Invalid capacity threshold supplied; safely defaulted to ${fallbackCapacity.toFixed(2)}.`
     );
-    capacityThreshold = Math.max(1, fallbackCapacity);
+    capacityThreshold = Math.min(1e12, Math.max(1, Number.isFinite(fallbackCapacity) ? fallbackCapacity : 100));
   }
 
   let warningThreshold = config.warningThreshold;
-  if (!Number.isFinite(warningThreshold) || warningThreshold <= 0) {
-    warnings.push('Demand warning threshold must be positive; reset to 90% of capacity.');
+  if (!Number.isFinite(warningThreshold) || warningThreshold <= 0 || warningThreshold > 1e12) {
+    warnings.push('Demand warning threshold must be positive and up to 1e12; reset to 90% of capacity.');
     warningThreshold = Number((capacityThreshold * 0.9).toFixed(2));
   } else if (warningThreshold > capacityThreshold) {
     warnings.push(
@@ -1210,9 +1224,9 @@ export function validateRiskConfig(
   }
 
   let initialDemand = config.initialDemand;
-  if (!Number.isFinite(initialDemand) || initialDemand < 0) {
-    warnings.push('Initial demand D(0) cannot be negative; clamped to 0.');
-    initialDemand = 0;
+  if (!Number.isFinite(initialDemand) || initialDemand < 0 || initialDemand > 1e12) {
+    warnings.push('Initial demand D(0) must be finite between 0 and 1e12; clamped to valid bounds.');
+    initialDemand = Number.isFinite(initialDemand) ? Math.min(1e12, Math.max(0, initialDemand)) : 0;
   }
 
   const confidenceLevel: RiskConfidenceLevel =

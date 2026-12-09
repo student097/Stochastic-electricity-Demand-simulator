@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityLogEntry,
   CalibrationResult,
@@ -7,6 +7,7 @@ import {
   MeasurementUnit,
   ModelParameters,
   ModuleId,
+  SimulationDiagnosticState,
   SimulationResult,
   ValidationResult,
   WeatherDatasetContainer,
@@ -34,11 +35,77 @@ import { MathematicalDocumentationModule } from './components/modules/Mathematic
 export default function App() {
   const [activeModule, setActiveModule] = useState<ModuleId>('overview');
   const [params, setParams] = useState<ModelParameters>(() => ({ ...DEFAULT_PARAMETERS }));
+  const paramsRef = useRef<ModelParameters>(params);
+  paramsRef.current = params;
+
   const [simulation, setSimulation] = useState<SimulationResult>(() =>
     runMonteCarloSimulation(DEFAULT_PARAMETERS)
   );
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simError, setSimError] = useState<string | null>(null);
+  const [diagnostic, setDiagnostic] = useState<SimulationDiagnosticState>(() => ({
+    buildStamp: '2026-12-08-live',
+    phase: 'idle',
+    buttonClicked: false,
+    validationPassed: null,
+    simulationStarted: false,
+    completedOrFailed: 'none',
+    runCount: 1,
+    lastUpdatedIso: new Date().toISOString(),
+    paths: DEFAULT_PARAMETERS.numPaths,
+    seed: DEFAULT_PARAMETERS.seed,
+    executionTimeMs: null,
+    callbackSource: null,
+    errorMessage: null,
+  }));
+
+  const isSimulatingRef = useRef<boolean>(false);
+  const simRafRef = useRef<number | null>(null);
+  const simTimerRef = useRef<number | null>(null);
+  const simFallbackRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onWindowError = (event: ErrorEvent) => {
+      const msg = event.message || 'Unhandled runtime error in simulation UI.';
+      setSimError(msg);
+      setDiagnostic((prev) => ({
+        ...prev,
+        phase: 'failed',
+        completedOrFailed: 'failed',
+        errorMessage: msg,
+        lastUpdatedIso: new Date().toISOString(),
+      }));
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const msg =
+        reason instanceof Error ? reason.message : String(reason ?? 'Unhandled promise rejection.');
+      setSimError(msg);
+      setDiagnostic((prev) => ({
+        ...prev,
+        phase: 'failed',
+        completedOrFailed: 'failed',
+        errorMessage: msg,
+        lastUpdatedIso: new Date().toISOString(),
+      }));
+    };
+    window.addEventListener('error', onWindowError);
+    window.addEventListener('unhandledrejection', onUnhandledRejection);
+
+    return () => {
+      window.removeEventListener('error', onWindowError);
+      window.removeEventListener('unhandledrejection', onUnhandledRejection);
+      if (simRafRef.current !== null) {
+        window.cancelAnimationFrame(simRafRef.current);
+      }
+      if (simTimerRef.current !== null) {
+        window.clearTimeout(simTimerRef.current);
+      }
+      if (simFallbackRef.current !== null) {
+        window.clearTimeout(simFallbackRef.current);
+      }
+    };
+  }, []);
 
   const [datasets, setDatasets] = useState<DatasetContainer[]>([]);
   const [weatherDatasets, setWeatherDatasets] = useState<WeatherDatasetContainer[]>([]);
@@ -78,16 +145,83 @@ export default function App() {
 
   const executeSimulation = useCallback(
     (nextParams: ModelParameters, logLabel = 'Monte Carlo Simulation Completed') => {
-      const check = validateParameters(nextParams);
-      if (!check.valid) {
-        setSimError(check.errors[0]);
+      if (isSimulatingRef.current) {
         return;
       }
-      setSimError(null);
-      setIsSimulating(true);
 
-      // Yield a paint frame so loading indicator displays cleanly on large path counts (e.g. 10,000+)
-      window.setTimeout(() => {
+      setDiagnostic((prev) => ({
+        ...prev,
+        phase: 'clicked',
+        buttonClicked: true,
+        validationPassed: null,
+        simulationStarted: false,
+        completedOrFailed: 'none',
+        paths: nextParams.numPaths,
+        seed: nextParams.seed,
+        errorMessage: null,
+        lastUpdatedIso: new Date().toISOString(),
+      }));
+
+      const check = validateParameters(nextParams);
+      if (!check.valid) {
+        const msg = check.errors[0];
+        setSimError(msg);
+        setDiagnostic((prev) => ({
+          ...prev,
+          phase: 'failed',
+          buttonClicked: true,
+          validationPassed: false,
+          simulationStarted: false,
+          completedOrFailed: 'failed',
+          errorMessage: msg,
+          lastUpdatedIso: new Date().toISOString(),
+        }));
+        return;
+      }
+
+      if (simRafRef.current !== null) {
+        window.cancelAnimationFrame(simRafRef.current);
+        simRafRef.current = null;
+      }
+      if (simTimerRef.current !== null) {
+        window.clearTimeout(simTimerRef.current);
+        simTimerRef.current = null;
+      }
+      if (simFallbackRef.current !== null) {
+        window.clearTimeout(simFallbackRef.current);
+        simFallbackRef.current = null;
+      }
+
+      setSimError(null);
+      isSimulatingRef.current = true;
+      setIsSimulating(true);
+      setDiagnostic((prev) => ({
+        ...prev,
+        phase: 'running',
+        buttonClicked: true,
+        validationPassed: true,
+        simulationStarted: true,
+        completedOrFailed: 'none',
+        errorMessage: null,
+        lastUpdatedIso: new Date().toISOString(),
+      }));
+
+      let started = false;
+      const runSimulationBody = (callbackSource: 'rAF+timer' | 'fallback-timer') => {
+        if (started) return;
+        started = true;
+        if (simRafRef.current !== null) {
+          window.cancelAnimationFrame(simRafRef.current);
+          simRafRef.current = null;
+        }
+        if (simTimerRef.current !== null) {
+          window.clearTimeout(simTimerRef.current);
+          simTimerRef.current = null;
+        }
+        if (simFallbackRef.current !== null) {
+          window.clearTimeout(simFallbackRef.current);
+          simFallbackRef.current = null;
+        }
         try {
           const result = runMonteCarloSimulation(nextParams);
           setSimulation(result);
@@ -95,15 +229,59 @@ export default function App() {
             logLabel,
             `${nextParams.numPaths.toLocaleString()} paths · mean ${result.summary.overallMean.toFixed(2)} ${nextParams.unit} · peak prob ${(result.summary.peakExceedanceProbability * 100).toFixed(1)}% (${result.summary.executionTimeMs}ms)`
           );
+          setDiagnostic((prev) => ({
+            ...prev,
+            phase: 'completed',
+            buttonClicked: true,
+            validationPassed: true,
+            simulationStarted: true,
+            completedOrFailed: 'completed',
+            runCount: prev.runCount + 1,
+            paths: result.terminalValues.length,
+            seed: result.parameters.seed,
+            executionTimeMs: result.summary.executionTimeMs,
+            callbackSource,
+            errorMessage: null,
+            lastUpdatedIso: result.timestampIso,
+          }));
         } catch (err) {
-          setSimError(err instanceof Error ? err.message : 'Simulation failed.');
+          const msg = err instanceof Error ? err.message : 'Simulation failed.';
+          setSimError(msg);
+          setDiagnostic((prev) => ({
+            ...prev,
+            phase: 'failed',
+            buttonClicked: true,
+            validationPassed: true,
+            simulationStarted: true,
+            completedOrFailed: 'failed',
+            callbackSource,
+            errorMessage: msg,
+            lastUpdatedIso: new Date().toISOString(),
+          }));
         } finally {
+          isSimulatingRef.current = false;
           setIsSimulating(false);
         }
-      }, 20);
+      };
+
+      // Yield a paint frame so loading indicator displays, with a 60ms fallback if rAF is throttled
+      simRafRef.current = window.requestAnimationFrame(() => {
+        simRafRef.current = null;
+        simTimerRef.current = window.setTimeout(() => runSimulationBody('rAF+timer'), 16);
+      });
+      simFallbackRef.current = window.setTimeout(() => runSimulationBody('fallback-timer'), 60);
     },
     [appendLog]
   );
+
+  const handleRunActiveSimulation = useCallback(() => {
+    executeSimulation(paramsRef.current);
+  }, [executeSimulation]);
+
+  const handleUpdateParams = useCallback((next: ModelParameters) => {
+    paramsRef.current = next;
+    setParams(next);
+  }, []);
 
   const handleAddDataset = useCallback(
     (ds: DatasetContainer) => {
@@ -183,10 +361,10 @@ export default function App() {
         capacityThreshold: Number((L + A + 2 * params.sigma).toFixed(2)),
         unit,
       };
-      setParams(next);
+      handleUpdateParams(next);
       executeSimulation(next, 'Synced Seasonal Baseline to Simulator');
     },
-    [activeDataset, params, executeSimulation]
+    [activeDataset, params, handleUpdateParams, executeSimulation]
   );
 
   const handleApplyCalibratedToModel = useCallback(
@@ -257,10 +435,10 @@ export default function App() {
         unit,
         additionalHarmonics: nextHarmonics,
       };
-      setParams(next);
+      handleUpdateParams(next);
       executeSimulation(next, `Calibrated Parameters Applied (${cal.datasetName})`);
     },
-    [activeDataset, params, executeSimulation]
+    [activeDataset, params, handleUpdateParams, executeSimulation]
   );
 
   const handleResetParameters = useCallback(() => {
@@ -268,26 +446,27 @@ export default function App() {
       ...DEFAULT_PARAMETERS,
       additionalHarmonics: DEFAULT_PARAMETERS.additionalHarmonics.map((h) => ({ ...h })),
     };
-    setParams(resetCopy);
+    handleUpdateParams(resetCopy);
     executeSimulation(resetCopy, 'Simulator Parameters Reset to Default');
-  }, [executeSimulation]);
+  }, [handleUpdateParams, executeSimulation]);
 
   const handleRunWithPathCount = useCallback(
     (numPaths: number, newSeed?: number) => {
+      const latest = paramsRef.current;
       const next: ModelParameters = {
-        ...params,
+        ...latest,
         numPaths,
-        seed: newSeed ?? params.seed,
+        seed: newSeed ?? latest.seed,
       };
       const check = validateParameters(next);
       if (!check.valid) {
         setSimError(check.errors[0]);
         return;
       }
-      setParams(next);
+      handleUpdateParams(next);
       executeSimulation(next);
     },
-    [params, executeSimulation]
+    [handleUpdateParams, executeSimulation]
   );
 
   const handleSyncRiskConfigToSimulator = useCallback(
@@ -297,13 +476,13 @@ export default function App() {
         setSimError(check.errors[0]);
         return;
       }
-      setParams(nextParams);
+      handleUpdateParams(nextParams);
       executeSimulation(
         nextParams,
         `Risk Configuration Synced (${nextParams.numPaths.toLocaleString()} paths · C=${nextParams.capacityThreshold.toFixed(1)} ${nextParams.unit})`
       );
     },
-    [executeSimulation]
+    [handleUpdateParams, executeSimulation]
   );
 
   return (
@@ -313,20 +492,19 @@ export default function App() {
       activeDataset={activeDataset}
       simulation={simulation}
       isSimulating={isSimulating}
-      onRunSimulation={() => executeSimulation(params)}
+      onRunSimulation={handleRunActiveSimulation}
+      simError={simError}
+      onDismissSimError={() => setSimError(null)}
+      diagnostic={diagnostic}
     >
-      {simError && (
-        <div className="mb-5 bg-rose-950/30 border border-rose-700/60 rounded-lg px-4 py-3 text-xs text-rose-200">
-          {simError}
-        </div>
-      )}
-
       {activeModule === 'overview' && (
         <OverviewDashboard
           simulation={simulation}
           risk={risk}
           activeDataset={activeDataset}
           activityLog={activityLog}
+          simError={simError}
+          diagnostic={diagnostic}
           onNavigate={setActiveModule}
         />
       )}
@@ -357,8 +535,8 @@ export default function App() {
       {activeModule === 'model-configuration' && (
         <ModelConfigurationModule
           params={params}
-          onChangeParams={setParams}
-          onRunSimulation={() => executeSimulation(params)}
+          onChangeParams={handleUpdateParams}
+          onRunSimulation={handleRunActiveSimulation}
           isSimulating={isSimulating}
         />
       )}
@@ -389,7 +567,7 @@ export default function App() {
           isSimulating={isSimulating}
           activeDataset={activeDataset}
           calibration={calibration}
-          onRunActiveSimulation={() => executeSimulation(params)}
+          onRunActiveSimulation={handleRunActiveSimulation}
           onSyncRiskConfigToSimulator={handleSyncRiskConfigToSimulator}
           onNavigate={setActiveModule}
         />

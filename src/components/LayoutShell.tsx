@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   BookOpen,
   Compass,
@@ -17,7 +18,7 @@ import {
   X,
   Loader2,
 } from 'lucide-react';
-import { DatasetContainer, ModuleId, SimulationResult } from '../engine/types';
+import { DatasetContainer, ModuleId, SimulationDiagnosticState, SimulationResult } from '../engine/types';
 
 export interface NavItem {
   id: ModuleId;
@@ -48,6 +49,9 @@ interface LayoutShellProps {
   simulation: SimulationResult;
   isSimulating: boolean;
   onRunSimulation: () => void;
+  simError?: string | null;
+  onDismissSimError?: () => void;
+  diagnostic?: SimulationDiagnosticState;
   children: React.ReactNode;
 }
 
@@ -58,6 +62,9 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
   simulation,
   isSimulating,
   onRunSimulation,
+  simError,
+  onDismissSimError,
+  diagnostic,
   children,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -124,6 +131,10 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             <span className="text-slate-500">Horizon / dt</span>
             <span>{simulation.parameters.horizonHours}h · {simulation.parameters.timeStepHours}h</span>
           </div>
+          <div className="flex justify-between">
+            <span className="text-slate-500">Last Run</span>
+            <span>{simulation.timestampIso.slice(11, 19)} UTC · {simulation.summary.executionTimeMs}ms</span>
+          </div>
         </div>
       </aside>
 
@@ -185,6 +196,7 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
               type="button"
               onClick={onRunSimulation}
               disabled={isSimulating}
+              aria-busy={isSimulating}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {isSimulating ? (
@@ -201,6 +213,96 @@ export const LayoutShell: React.FC<LayoutShellProps> = ({
             </button>
           </div>
         </header>
+
+        {diagnostic && (
+          <div
+            data-testid="sim-diagnostic-bar"
+            className="bg-[#080D1A] border-b border-slate-800/90 px-4 sm:px-8 py-2 text-[11px] font-mono tabular-nums flex flex-wrap items-center justify-between gap-2 text-slate-300"
+          >
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="text-slate-500">
+                Build: <span className="text-slate-300">{diagnostic.buildStamp}</span>
+              </span>
+              <span>
+                1. Clicked:{' '}
+                <span className={diagnostic.buttonClicked ? 'text-cyan-300 font-semibold' : 'text-slate-500'}>
+                  {diagnostic.buttonClicked ? 'Yes' : 'Idle'}
+                </span>
+              </span>
+              <span>
+                2. Validation:{' '}
+                <span
+                  className={
+                    diagnostic.validationPassed === true
+                      ? 'text-emerald-300 font-semibold'
+                      : diagnostic.validationPassed === false
+                      ? 'text-rose-300 font-semibold'
+                      : 'text-slate-500'
+                  }
+                >
+                  {diagnostic.validationPassed === true
+                    ? 'Passed'
+                    : diagnostic.validationPassed === false
+                    ? 'Failed'
+                    : 'Pending'}
+                </span>
+              </span>
+              <span>
+                3. Started:{' '}
+                <span className={diagnostic.simulationStarted ? 'text-cyan-300 font-semibold' : 'text-slate-500'}>
+                  {diagnostic.simulationStarted ? 'Yes' : 'No'}
+                </span>
+              </span>
+              <span>
+                4. Status:{' '}
+                <span
+                  className={
+                    diagnostic.completedOrFailed === 'completed'
+                      ? 'text-emerald-300 font-semibold'
+                      : diagnostic.completedOrFailed === 'failed'
+                      ? 'text-rose-300 font-semibold'
+                      : diagnostic.phase === 'running'
+                      ? 'text-amber-300 font-semibold'
+                      : 'text-slate-400'
+                  }
+                >
+                  {diagnostic.completedOrFailed === 'completed'
+                    ? `Completed (Run #${diagnostic.runCount} · ${diagnostic.paths.toLocaleString()} paths · ${diagnostic.executionTimeMs ?? simulation.summary.executionTimeMs}ms${diagnostic.callbackSource ? ` · ${diagnostic.callbackSource}` : ''})`
+                    : diagnostic.completedOrFailed === 'failed'
+                    ? `Failed (${diagnostic.errorMessage ?? 'Error'})`
+                    : diagnostic.phase === 'running'
+                    ? 'Running...'
+                    : `Initial (Run #${diagnostic.runCount} · ${simulation.terminalValues.length.toLocaleString()} paths)`}
+                </span>
+              </span>
+            </div>
+            <span className="text-slate-500">
+              {diagnostic.lastUpdatedIso.slice(11, 19)} UTC
+            </span>
+          </div>
+        )}
+
+        {simError && (
+          <div
+            role="alert"
+            className="sticky top-16 z-20 bg-rose-950/95 backdrop-blur border-b border-rose-700/70 px-4 sm:px-8 py-2.5 flex items-center justify-between gap-4 text-xs text-rose-100"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="truncate sm:whitespace-normal">{simError}</span>
+            </div>
+            {onDismissSimError && (
+              <button
+                type="button"
+                onClick={onDismissSimError}
+                aria-label="Dismiss simulation error"
+                className="p-1 text-rose-300 hover:text-white rounded transition-colors shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
 
         <main className="flex-1 px-4 sm:px-8 py-6 max-w-[1440px] w-full mx-auto">
           {children}
